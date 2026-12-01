@@ -143,11 +143,11 @@ export class ProRegTX {
       ipAddress = primary?.address
       port = primary?.port
     } else {
-      ipAddress = bytesToIp(bytes.slice(cursor, cursor + 16))
+      const rawIp = bytes.slice(cursor, cursor + 16)
       cursor += 16
-
       port = dataView.getUint16(cursor, false)
       cursor += 2
+      ipAddress = port === 0 && rawIp.every(byte => byte === 0) ? undefined : bytesToIp(rawIp)
     }
 
     const keyIdOwner = bytes.slice(cursor, cursor + 20)
