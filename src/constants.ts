@@ -14,6 +14,8 @@ export const FEE_PER_BYTE = 1
 export const MIN_FEE_RELAY = 1000
 
 export const SIGHASH_ALL = 0x01
+export const SIGHASH_ANYONECANPAY = 0x80
+export const SIGHASH_ALL_ANYONECANPAY = 0x81
 
 /**
  * 32 - txId size
