@@ -7,7 +7,7 @@ import {
   DEFAULT_NLOCK_TIME,
   ExtraPayloadType, FEE_PER_BYTE, MIN_FEE_RELAY,
   NLOCK_TIME_BLOCK_BASED_LIMIT, OPCODES_ENUM, P2PKH_SCRIPT_SIG_MAX_SIZE, PROTX_VERSION_EXT_ADDR, SHARED_MN_DISSOLVE_PREFIX, SHARED_MN_REG_CONSENT_PREFIX,
-  SIGHASH_ALL, SIGNED_INPUT_MAX_SIZE,
+  SIGHASH_ALL, SIGHASH_ALL_ANYONECANPAY, SIGNED_INPUT_MAX_SIZE,
   SPECIAL_TRANSACTION_VERSION,
   TRANSACTION_VERSION,
   TransactionType
@@ -441,32 +441,34 @@ export class Transaction {
     return undefined
   }
 
-  #signInput (privateKey: PrivateKey, inputIndex: number): void {
-    if (inputIndex >= this.inputs.length) {
-      throw new Error(`inputIndex(${inputIndex}) must be less than inputs count ${this.inputs.length}`)
+  /**
+   * Sign one P2PKH input using the spent output's scriptPubKey.
+   * SIGHASH_ALL_ANYONECANPAY commits to this input and all outputs.
+   */
+  signInput (inputIndex: number, privateKey: PrivateKey, prevoutScript: Script, sighashType = SIGHASH_ALL): void {
+    if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= this.inputs.length) {
+      throw new RangeError(`Invalid inputIndex: ${inputIndex}`)
     }
-    if (inputIndex < 0) {
-      throw new Error(`inputIndex(${inputIndex}) must be greater than 0`)
+    if (sighashType !== SIGHASH_ALL && sighashType !== SIGHASH_ALL_ANYONECANPAY) {
+      throw new Error(`Unsupported sighash type: ${sighashType}`)
     }
 
     const publicKey = privateKey.getPublicKey()
+    const input = this.inputs[inputIndex]
+    const signingInput = new Input(input.txId, input.vOut, prevoutScript, input.sequence)
+    const signingInputs = sighashType === SIGHASH_ALL_ANYONECANPAY
+      ? [signingInput]
+      : this.inputs.map((other, i) => i === inputIndex
+        ? signingInput
+        : new Input(other.txId, other.vOut, new Script(), other.sequence))
 
-    // clone inputs
-    const savedInputs = this.inputs.map(input => Input.fromBytes(input.bytes()))
-
-    for (let i = 0; i < this.inputs.length; i++) {
-      if (i !== inputIndex) {
-        this.inputs[i].scriptSig = new Script()
-      }
-    }
-
-    const txBytes = this.bytes()
+    const txBytes = this.#serialize(signingInputs)
     const sighashBytes = new Uint8Array(txBytes.length + 4)
     sighashBytes.set(txBytes, 0)
 
     // push value via link to sighashBytes
     const sighashView = new DataView(sighashBytes.buffer, txBytes.length, 4)
-    sighashView.setUint32(0, SIGHASH_ALL, true)
+    sighashView.setUint32(0, sighashType, true)
 
     const derSignature = secp256k1.sign(doubleSHA256(sighashBytes), privateKey.key, {
       format: 'der',
@@ -476,7 +478,7 @@ export class Transaction {
 
     const signatureWithSighash = new Uint8Array(derSignature.length + 1)
     signatureWithSighash.set(derSignature, 0)
-    signatureWithSighash[derSignature.length] = SIGHASH_ALL
+    signatureWithSighash[derSignature.length] = sighashType
 
     const inputScript = new Script()
 
@@ -500,9 +502,7 @@ export class Transaction {
     inputScript.pushOpCode(sigOpcode, signatureWithSighash)
     inputScript.pushOpCode('OP_PUSHBYTES_33', publicKey.inner)
 
-    this.inputs = savedInputs
-
-    this.inputs[inputIndex].scriptSig = inputScript
+    input.scriptSig = inputScript
   }
 
   // Sign all inputs of this transaction.
@@ -519,13 +519,13 @@ export class Transaction {
         throw new Error(`Input/key count mismatch: ${this.inputs.length} inputs vs ${privateKey.length} keys`)
       }
       for (let i = 0; i < this.inputs.length; i++) {
-        this.#signInput(privateKey[i], i)
+        this.signInput(i, privateKey[i], this.inputs[i].scriptSig)
       }
       return
     }
 
     for (let i = 0; i < this.inputs.length; i++) {
-      this.#signInput(privateKey, i)
+      this.signInput(i, privateKey, this.inputs[i].scriptSig)
     }
   }
 
@@ -579,6 +579,10 @@ export class Transaction {
   }
 
   bytes (): Uint8Array {
+    return this.#serialize(this.inputs)
+  }
+
+  #serialize (txInputs: Input[]): Uint8Array {
     // 4 bytes version & type packed
     // varint input count
     // inputs
@@ -589,8 +593,8 @@ export class Transaction {
     const versionWithTypeView = new DataView(new ArrayBuffer(4))
     versionWithTypeView.setInt32(0, this.version | (this.type << 16), true)
 
-    const inputCount = encodeCompactSize(this.inputs.length)
-    const inputs = this.inputs.map(input => input.bytes())
+    const inputCount = encodeCompactSize(txInputs.length)
+    const inputs = txInputs.map(input => input.bytes())
 
     const outputCount = encodeCompactSize(this.outputs.length)
     const outputs = this.outputs.map(output => output.bytes())
